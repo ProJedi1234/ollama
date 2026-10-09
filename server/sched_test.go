@@ -947,6 +947,109 @@ func TestSchedFindRunnerToUnload(t *testing.T) {
 	require.Equal(t, r1, resp)
 }
 
+func TestSchedulerModelType(t *testing.T) {
+	cases := map[string]struct {
+		capabilities []string
+		want         model.Capability
+	}{
+		"completion": {nil, model.CapabilityCompletion},
+		"embedding":  {[]string{"embedding"}, model.CapabilityEmbedding},
+		"decision":   {[]string{"decision"}, model.CapabilityDecision},
+		"image":      {[]string{"image"}, model.CapabilityImage},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := &Model{Name: name, Config: model.ConfigV2{Capabilities: tc.capabilities}}
+			require.Equal(t, tc.want, schedulerModelType(m))
+		})
+	}
+}
+
+func TestSchedFindSameTypeRunnerToUnload(t *testing.T) {
+	s := InitScheduler(t.Context())
+	busyChat := &runnerRef{refCount: 1, sessionDuration: 1, modelType: model.CapabilityCompletion}
+	idleChat := &runnerRef{sessionDuration: 2, modelType: model.CapabilityCompletion}
+	embed := &runnerRef{modelType: model.CapabilityEmbedding}
+	s.loaded["busy-chat"] = busyChat
+	s.loaded["idle-chat"] = idleChat
+	s.loaded["embed"] = embed
+	chat := &Model{Name: "chat"}
+
+	t.Setenv("OLLAMA_MAX_LOADED_PER_TYPE", "0")
+	require.Nil(t, s.findSameTypeRunnerToUnload(chat))
+
+	t.Setenv("OLLAMA_MAX_LOADED_PER_TYPE", "1")
+	require.Equal(t, idleChat, s.findSameTypeRunnerToUnload(chat))
+	require.Equal(t, embed, s.findSameTypeRunnerToUnload(&Model{Name: "embed", Config: model.ConfigV2{Capabilities: []string{"embedding"}}}))
+	require.Nil(t, s.findSameTypeRunnerToUnload(&Model{Name: "decide", Config: model.ConfigV2{Capabilities: []string{"decision"}}}))
+
+	t.Setenv("OLLAMA_MAX_LOADED_PER_TYPE", "3")
+	require.Nil(t, s.findSameTypeRunnerToUnload(chat))
+}
+
+func TestSchedPickRunnerToUnloadConcurrentReuse(t *testing.T) {
+	s := InitScheduler(t.Context())
+	chatA := &runnerRef{modelKey: "a", modelType: model.CapabilityCompletion}
+	chatB := &runnerRef{modelKey: "b", modelType: model.CapabilityCompletion}
+	s.loaded["a"] = chatA
+	s.loaded["b"] = chatB
+	t.Setenv("OLLAMA_MAX_LOADED_PER_TYPE", "2")
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 100 {
+			ctx, cancel := context.WithCancel(t.Context())
+			req := &LlmRequest{ctx: ctx, sessionDuration: &api.Duration{Duration: time.Minute}, successCh: make(chan *runnerRef, 1)}
+			req.useLoadedRunner(chatA, make(chan *LlmRequest, 1))
+			cancel()
+		}
+	})
+	for range 100 {
+		require.NotNil(t, s.findSameTypeRunnerToUnload(&Model{Name: "chat-c"}))
+	}
+	wg.Wait()
+}
+
+func TestSchedRequestsSwapSameTypeModel(t *testing.T) {
+	ctx, done := context.WithTimeout(t.Context(), 1000*time.Millisecond)
+	defer done()
+	t.Setenv("OLLAMA_MAX_LOADED_PER_TYPE", "1")
+	s := InitScheduler(ctx)
+	s.waitForRecovery = 10 * time.Millisecond
+	s.getGpuFn = getGpuFn
+	s.getSystemInfoFn = getSystemInfoFn
+
+	long := &api.Duration{Duration: time.Minute}
+	vram := map[ml.DeviceID]uint64{{Library: "Metal"}: 1 * format.GigaByte}
+	chatA := newScenarioRequest(t, ctx, "chat-a", 1*format.GigaByte, long, vram)
+	embed := newScenarioRequest(t, ctx, "embed", 1*format.GigaByte, long, vram)
+	embed.req.model.Config.Capabilities = []string{"embedding"}
+	chatB := newScenarioRequest(t, ctx, "chat-b", 1*format.GigaByte, long, vram)
+	s.Run(ctx)
+
+	for _, b := range []*reqBundle{chatA, embed, chatB} {
+		s.newServerFn = b.newServer
+		s.pendingReqCh <- b.req
+		select {
+		case resp := <-b.req.successCh:
+			require.Equal(t, b.srv, resp.llama)
+		case err := <-b.req.errCh:
+			t.Fatal(err.Error())
+		case <-ctx.Done():
+			t.Fatal("timeout")
+		}
+		b.ctxDone()
+	}
+
+	require.Eventually(t, func() bool { return chatA.srv.closeCalled.Load() }, 500*time.Millisecond, 5*time.Millisecond)
+	s.loadedMu.Lock()
+	defer s.loadedMu.Unlock()
+	require.Len(t, s.loaded, 2)
+	require.Contains(t, s.loaded, embed.req.model.ModelPath)
+	require.Contains(t, s.loaded, chatB.req.model.ModelPath)
+	require.False(t, embed.srv.closeCalled.Load())
+}
+
 func TestSchedNeedsReload(t *testing.T) {
 	ctx, done := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer done()
