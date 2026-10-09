@@ -272,6 +272,9 @@ func (s *Scheduler) processPending(ctx context.Context) {
 						pending.useLoadedRunner(runner, s.finishedReqCh)
 						break
 					}
+				} else if sameType := s.findSameTypeRunnerToUnload(pending.model); sameType != nil {
+					slog.Debug("max runners of this type achieved, unloading one to make room", "type", schedulerModelType(pending.model), "runner", sameType)
+					runnerToExpire = sameType
 				} else if maxRunners > 0 && loadedCount >= int(maxRunners) {
 					slog.Debug("max runners achieved, unloading one to make room", "runner_count", loadedCount)
 					runnerToExpire = s.findRunnerToUnload()
@@ -715,6 +718,7 @@ iGPUScan:
 		model:           req.model,
 		modelPath:       req.model.ModelPath,
 		modelKey:        schedulerModelKey(req.model),
+		modelType:       schedulerModelType(req.model),
 		llama:           llama,
 		Options:         &req.opts,
 		sessionDuration: sessionDuration,
@@ -1378,6 +1382,7 @@ type runnerRef struct {
 	model        *Model
 	modelPath    string
 	modelKey     string
+	modelType    model.Capability
 	numParallel  int
 	numCtxAuto   bool
 	numBatchAuto bool
@@ -1584,7 +1589,14 @@ func (runner *runnerRef) HasExited() bool {
 	return true
 }
 
-type ByDurationAndName []*runnerRef
+// unloadCandidate snapshots sessionDuration under refMu, because request
+// goroutines update it through useLoadedRunner while the scheduler sorts.
+type unloadCandidate struct {
+	runner          *runnerRef
+	sessionDuration time.Duration
+}
+
+type ByDurationAndName []unloadCandidate
 
 func (a ByDurationAndName) Len() int      { return len(a) }
 func (a ByDurationAndName) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
@@ -1596,13 +1608,13 @@ func (a ByDurationAndName) Less(i, j int) bool {
 		return d1 < d2
 	}
 	// Secondary sort by model key/path lex order
-	n1 := a[i].modelPath
+	n1 := a[i].runner.modelPath
 	if n1 == "" {
-		n1 = a[i].modelKey
+		n1 = a[i].runner.modelKey
 	}
-	n2 := a[j].modelPath
+	n2 := a[j].runner.modelPath
 	if n2 == "" {
-		n2 = a[j].modelKey
+		n2 = a[j].runner.modelKey
 	}
 	return n1 < n2
 }
@@ -1698,6 +1710,44 @@ func (s *Scheduler) findRunnerToUnload() *runnerRef {
 		runnerList = append(runnerList, r)
 	}
 	s.loadedMu.Unlock()
+	return pickRunnerToUnload(runnerList)
+}
+
+// findSameTypeRunnerToUnload returns a runner to evict when loading m would
+// exceed OLLAMA_MAX_LOADED_PER_TYPE, or nil when m's type has room.
+func (s *Scheduler) findSameTypeRunnerToUnload(m *Model) *runnerRef {
+	limit := envconfig.MaxRunnersPerType()
+	if limit == 0 {
+		return nil
+	}
+	modelType := schedulerModelType(m)
+	s.loadedMu.Lock()
+	var sameType []*runnerRef
+	for _, r := range s.loaded {
+		if r.modelType == modelType {
+			sameType = append(sameType, r)
+		}
+	}
+	s.loadedMu.Unlock()
+	if len(sameType) < int(limit) {
+		return nil
+	}
+	return pickRunnerToUnload(sameType)
+}
+
+// schedulerModelType buckets a model for OLLAMA_MAX_LOADED_PER_TYPE. Decision,
+// embedding, and image models win over completion, which GGUF models report by default.
+func schedulerModelType(m *Model) model.Capability {
+	capabilities := m.Capabilities()
+	for _, c := range []model.Capability{model.CapabilityDecision, model.CapabilityEmbedding, model.CapabilityImage} {
+		if slices.Contains(capabilities, c) {
+			return c
+		}
+	}
+	return model.CapabilityCompletion
+}
+
+func pickRunnerToUnload(runnerList []*runnerRef) *runnerRef {
 	if len(runnerList) == 0 {
 		slog.Debug("no loaded runner to unload")
 		return nil
@@ -1705,21 +1755,27 @@ func (s *Scheduler) findRunnerToUnload() *runnerRef {
 
 	// In the future we can enhance the algorithm to be smarter about picking the optimal runner to unload
 	// e.g., if we have multiple options, will one make room for the request?
-	sort.Sort(ByDurationAndName(runnerList))
+	candidates := make(ByDurationAndName, len(runnerList))
+	for i, runner := range runnerList {
+		runner.refMu.Lock()
+		candidates[i] = unloadCandidate{runner: runner, sessionDuration: runner.sessionDuration}
+		runner.refMu.Unlock()
+	}
+	sort.Sort(candidates)
 
 	// First try to find a runner that's already idle
-	for _, runner := range runnerList {
-		runner.refMu.Lock()
-		rc := runner.refCount
-		runner.refMu.Unlock()
+	for _, c := range candidates {
+		c.runner.refMu.Lock()
+		rc := c.runner.refCount
+		c.runner.refMu.Unlock()
 		if rc == 0 {
-			slog.Debug("found an idle runner to unload", "runner", runner)
-			return runner
+			slog.Debug("found an idle runner to unload", "runner", c.runner)
+			return c.runner
 		}
 	}
 	// None appear idle, just wait for the one with the shortest duration
-	slog.Debug("no idle runners, picking the shortest duration", "runner_count", len(runnerList), "runner", runnerList[0])
-	return runnerList[0]
+	slog.Debug("no idle runners, picking the shortest duration", "runner_count", len(candidates), "runner", candidates[0].runner)
+	return candidates[0].runner
 }
 
 func (s *Scheduler) unloadAllRunners() {
