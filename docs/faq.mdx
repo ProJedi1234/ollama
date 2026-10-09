@@ -332,6 +332,7 @@ Parallel request processing for a given model results in increasing the context 
 The following server settings may be used to adjust how Ollama handles concurrent requests on most platforms:
 
 - `OLLAMA_MAX_LOADED_MODELS` - The maximum number of models that can be loaded concurrently provided they fit in available memory. The default is 3 \* the number of GPUs or 3 for CPU inference.
+- `OLLAMA_MAX_LOADED_PER_TYPE` - The maximum number of models of each type (chat/completion, embedding, decision, image) that can be loaded at once. Loading another model of a type that is already at the limit unloads one of that type first. Set it to 1 to keep, for example, one embedding model, one decision model, and one chat model resident, and swap chat models instead of stacking them. The default is 0, which applies no per-type limit.
 - `OLLAMA_NUM_PARALLEL` - The maximum number of parallel requests each model will process at the same time, default 1.  Required RAM will scale by `OLLAMA_NUM_PARALLEL` * `OLLAMA_CONTEXT_LENGTH`.
 - `OLLAMA_MAX_QUEUE` - The maximum number of requests Ollama will queue when busy before rejecting additional requests. The default is 512
 
