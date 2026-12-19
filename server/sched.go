@@ -1801,6 +1801,10 @@ func schedulerModelType(m *Model) model.Capability {
 			return c
 		}
 	}
+	// Omni chat models also report speech, so only speech-only models get that slot.
+	if slices.Contains(capabilities, model.CapabilitySpeech) && !slices.Contains(capabilities, model.CapabilityCompletion) {
+		return model.CapabilitySpeech
+	}
 	return model.CapabilityCompletion
 }
 
