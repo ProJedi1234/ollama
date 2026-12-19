@@ -956,6 +956,8 @@ func TestSchedulerModelType(t *testing.T) {
 		"embedding":  {[]string{"embedding"}, model.CapabilityEmbedding},
 		"decision":   {[]string{"decision"}, model.CapabilityDecision},
 		"image":      {[]string{"image"}, model.CapabilityImage},
+		"speech":     {[]string{"speech"}, model.CapabilitySpeech},
+		"omni chat":  {[]string{"completion", "speech"}, model.CapabilityCompletion},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

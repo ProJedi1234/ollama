@@ -285,7 +285,7 @@ var (
 	NumParallel = Uint("OLLAMA_NUM_PARALLEL", 0)
 	// MaxRunners sets the maximum number of loaded models. MaxRunners can be configured via the OLLAMA_MAX_LOADED_MODELS environment variable.
 	MaxRunners = Uint("OLLAMA_MAX_LOADED_MODELS", 0)
-	// MaxRunnersPerType caps loaded models of one type (completion, embedding, decision, image). Zero means no cap. MaxRunnersPerType can be configured via the OLLAMA_MAX_LOADED_PER_TYPE environment variable.
+	// MaxRunnersPerType caps loaded models of one type (completion, embedding, decision, image, speech). Zero means no cap. MaxRunnersPerType can be configured via the OLLAMA_MAX_LOADED_PER_TYPE environment variable.
 	MaxRunnersPerType = Uint("OLLAMA_MAX_LOADED_PER_TYPE", 0)
 	// MaxQueue sets the maximum number of queued requests. MaxQueue can be configured via the OLLAMA_MAX_QUEUE environment variable.
 	MaxQueue = Uint("OLLAMA_MAX_QUEUE", 512)
@@ -340,7 +340,7 @@ func AsMap() map[string]EnvVar {
 		"OLLAMA_LLM_LIBRARY":          {"OLLAMA_LLM_LIBRARY", LLMLibrary(), "Set LLM library to bypass autodetection"},
 		"OLLAMA_LOAD_TIMEOUT":         {"OLLAMA_LOAD_TIMEOUT", LoadTimeout(), "How long to allow model loads to stall before giving up (default \"5m\")"},
 		"OLLAMA_MAX_LOADED_MODELS":    {"OLLAMA_MAX_LOADED_MODELS", MaxRunners(), "Maximum number of loaded models per GPU"},
-		"OLLAMA_MAX_LOADED_PER_TYPE":  {"OLLAMA_MAX_LOADED_PER_TYPE", MaxRunnersPerType(), "Maximum number of loaded models of each type (completion, embedding, decision, image)"},
+		"OLLAMA_MAX_LOADED_PER_TYPE":  {"OLLAMA_MAX_LOADED_PER_TYPE", MaxRunnersPerType(), "Maximum number of loaded models of each type (completion, embedding, decision, image, speech)"},
 		"OLLAMA_MAX_TRANSFER_STREAMS": {"OLLAMA_MAX_TRANSFER_STREAMS", MaxTransferStreams(), "Maximum parallel transfer streams for safetensors model pulls/pushes (default 4)"},
 		"OLLAMA_MAX_QUEUE":            {"OLLAMA_MAX_QUEUE", MaxQueue(), "Maximum number of queued requests"},
 		"OLLAMA_MODELS":               {"OLLAMA_MODELS", Models(), "The path to the models directory"},
